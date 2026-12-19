@@ -22,18 +22,23 @@ Time conversions
 
 """
 
-import numpy as np
-from datetime import datetime, timedelta
+import bisect
 import math
+import numbers
+import warnings
+import numpy as np
+from datetime import date, datetime, timedelta, timezone
 
 d2r = np.pi/180
 r2d = 180/np.pi
 
 def iso2dt(t_str):
-    if len(t_str)!=19:
-        raise Exception('Date string must be like "2024-02-10 09:30:58"')
-    else:
-        return datetime.strptime(t_str.replace('T', ' '), '%Y-%m-%d %H:%M:%S')
+    """Converts a string like "2024-02-10 09:30:58" or "2024-02-10" to datetime"""
+    try:
+        return datetime.fromisoformat(t_str.strip().replace('Z', '+00:00'))
+    except ValueError:
+        raise ValueError(f'Can not parse "{t_str}": use a date like '
+                         '"2024-02-10 09:30:58" or "2024-02-10"') from None
 
 
 #====================================================
@@ -55,21 +60,30 @@ def mjd_to_dt(mjd):
 
 
 def dt_to_jd(t):
-    t0 = datetime(1858, 11, 17, 0)
-    mjd = (t - t0).total_seconds()/86400
-    jd = mjd + 2400000.5
-    if t < datetime(1582,10,15):
-        jd += 10
-    return jd
+    """
+    Julian Date of a datetime
+
+    Dates before 15 October 1582 are taken in the Julian calendar, and
+    later dates in the Gregorian calendar, as usual in astronomy.
+    """
+    y, m = t.year, t.month
+    d = t.day + (t.hour + (t.minute + (t.second + t.microsecond/1e6)/60)/60)/24
+    if m <= 2:
+        y -= 1
+        m += 12
+    if (t.year, t.month, t.day) >= (1582, 10, 15):
+        a = y // 100
+        b = 2 - a + a // 4
+    else:
+        b = 0
+    return math.floor(365.25*(y + 4716)) + math.floor(30.6001*(m + 1)) + d + b - 1524.5
 
 
 def jd_to_dt(jd):
-    if jd < 2299160.5:
-        jd -= 10
-    mjd = jd - 2400000.5
-    t0 = datetime(1858, 11, 17, 0)
-    dt = t0 + timedelta(days=mjd)
-    return dt
+    """
+    datetime of a Julian Date (Julian calendar before 15 October 1582)
+    """
+    return jd_to_datetime(jd)
 
 
 def jd_to_datetime(jd):
@@ -123,47 +137,60 @@ def jd_to_datetime(jd):
 #====================================================
 
 def any2mjd(t):
+    """
+    Modified Julian Date of a time given as a datetime, a date, a string
+    like "2024-02-10 09:30:58", a Julian Date or an astropy Time (UTC)
+    """
+    if hasattr(t, 'utc') and hasattr(t, 'mjd'):          # astropy Time
+        return float(t.utc.mjd)
     if isinstance(t, datetime):
-        mjd = dt_to_mjd(t)
-    elif (isinstance(t, float)) or (isinstance(t, int)):
-        mjd = t - 2400000.5
-    elif isinstance(t, str):
-        mjd = dt_to_mjd(iso2dt(t))
-    else:
-        raise Exception('Can not parse time')
-    return mjd
+        if t.tzinfo is not None:
+            t = t.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt_to_jd(t) - 2400000.5
+    if isinstance(t, date):
+        return dt_to_jd(datetime(t.year, t.month, t.day)) - 2400000.5
+    if isinstance(t, numbers.Real) and not isinstance(t, bool):
+        return float(t) - 2400000.5
+    if isinstance(t, str):
+        return any2mjd(iso2dt(t))
+    raise TypeError(f'Can not parse time {t!r}')
 
 #====================================================
 # Leap Second
 #====================================================
 
+LEAP_MJDS = [
+    41317.0, 41499.0, 41683.0, 42048.0, 42413.0, 42778.0, 43144.0,
+    43509.0, 43874.0, 44239.0, 44786.0, 45151.0, 45516.0, 46247.0,
+    47161.0, 47892.0, 48257.0, 48804.0, 49169.0, 49534.0, 50083.0,
+    50630.0, 51179.0, 53736.0, 54832.0, 56109.0, 57204.0, 57754.0
+    ]
+
+
+def leap_seconds_mjd(mjd):
+    """TAI-UTC (s) at a UTC MJD; 0 before 1972"""
+    n = bisect.bisect_right(LEAP_MJDS, mjd)
+    return 0 if n == 0 else 9 + n
+
+
 def leap_seconds(t):
     """
-    Returns leap seconds for a given UTC time
+    Returns leap seconds (TAI-UTC) for a given UTC time
+
+    The table ends with the leap second of 31 December 2016. Before 1972,
+    UTC did not use whole leap seconds, and the function returns 0 with
+    a warning.
 
     Argument:
-        t (datetime, jd, or str): time
+        t (datetime, date, str, jd or astropy Time): time
     Returns:
         leap seconds
     """
-    mjd = any2mjd(t)    
-    if mjd < 41317:
-        r = 0
-    else:
-        mjds = [
-            41317.0, 41499.0, 41683.0, 42048.0, 42413.0, 42778.0, 43144.0,
-            43509.0, 43874.0, 44239.0, 44786.0, 45151.0, 45516.0, 46247.0,
-            47161.0, 47892.0, 48257.0, 48804.0, 49169.0, 49534.0, 50083.0,
-            50630.0, 51179.0, 53736.0, 54832.0, 56109.0, 57204.0, 57754.0
-            ]
-        secs = [
-            10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37
-            ]
-        ls = [*zip(mjds, secs)]
-        #ls = sorted(ls, key=lambda x: x[0])
-        r = [i for i in ls if i[0]<=mjd][-1][1]
-    return r
+    mjd = any2mjd(t)
+    if mjd < LEAP_MJDS[0]:
+        warnings.warn('UTC had no whole leap seconds before 1972: '
+                      'returning 0')
+    return leap_seconds_mjd(mjd)
 
 #====================================================
 # ERA
