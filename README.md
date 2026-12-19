@@ -169,5 +169,3 @@ Output:
 69.20203119438656
 1469.9492417848987
 ```
-
-See more at [https://behrouzz.github.io/astrodatascience/](https://behrouzz.github.io/astrodatascience/)
